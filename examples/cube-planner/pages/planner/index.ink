@@ -7,6 +7,8 @@
 <script setup>
 import { COLORS, DEMO_SCRAMBLE, FACES, applyMoves, solveStickers, solvedStickers } from '../../lib/cube.js';
 import { captureFace, drawFacePhoto } from '../../lib/scan.js';
+import { cloudEnabled, createCubeVoice, recognizeCloudPhoto } from '../../lib/cloud.js';
+import { createCubeTools } from '../../lib/cube-tools.js';
 import wx from 'wx';
 
 const faceNames = { U: '上面', R: '右面', F: '前面', D: '底面', L: '左面', B: '后面' };
@@ -19,7 +21,7 @@ const faceGuides = {
   B: '从后方看，上面朝上。',
 };
 const colors = FACES.map((face) => ({ face, label: COLORS[face] }));
-const modes = ['manual', 'demo', 'scan'];
+const modes = cloudEnabled ? ['manual', 'demo', 'scan', 'voice'] : ['manual', 'demo', 'scan'];
 const stickerPositions = ['左上', '右上', '左下', '右下'];
 
 function cycle(selected, direction, count) {
@@ -40,6 +42,10 @@ export default {
     scanBusy: false,
     scanPhotoState: 'none',
     scanColors: '',
+    scanSource: '',
+    voiceAvailable: cloudEnabled,
+    voiceMode: false,
+    voiceStatus: '',
     photoWidth: 320,
     photoHeight: 140,
     activeCell: 1,
@@ -57,17 +63,22 @@ export default {
   },
 
   onShow() {
+    this.pageVisible = true;
     this.scheduleFacePhoto();
   },
 
   onHide() {
+    this.pageVisible = false;
     this.cancelFacePhotoFrame();
   },
 
   onUnload() {
+    this.pageVisible = false;
     this.cancelFacePhotoFrame();
+    this.capture?.abort();
     this.capture = null;
     this.facePhoto = null;
+    void this.stopCubeVoice();
   },
 
   onKeyUp(event) {
@@ -133,18 +144,25 @@ export default {
     this.openGrip('scan');
   },
 
+  tapVoice() {
+    this.openGrip('voice');
+  },
+
   goHome() {
-    this.setData({ screen: 'home', focus: 0 });
+    void this.stopCubeVoice();
+    this.setData({ screen: 'home', focus: 0, voiceMode: false, voiceStatus: '' });
   },
 
   openGrip(mode) {
     this.stickers = Array(24).fill('');
-    this.setData({ screen: 'grip', mode, focus: 1, error: '' });
+    const voiceMode = mode === 'voice';
+    this.setData({ screen: 'grip', mode: voiceMode ? 'scan' : mode, voiceMode, focus: 1, error: '' });
   },
 
   confirmGrip() {
     if (this.data.mode === 'scan') {
       this.openScan(1);
+      if (this.data.voiceMode) void this.startCubeVoice();
       return;
     }
     if (this.data.mode === 'manual') {
@@ -205,6 +223,8 @@ export default {
       scanPhotoState: 'none',
       scanBusy: false,
       scanColors: '',
+      scanSource: '',
+      photoHeight: this.data.voiceMode ? 126 : 140,
       focus: 1,
       error: '',
     });
@@ -215,6 +235,7 @@ export default {
   },
 
   enterFaceManually() {
+    this.capture?.abort();
     this.capture = null;
     this.facePhoto = null;
     this.showFace(this.data.faceNumber, 0);
@@ -250,16 +271,37 @@ export default {
     else this.showFace(faceNumber, firstUncertain, '请补填空白格，再核对整面。');
   },
 
-  async takeFacePhoto() {
+  async takeFacePhoto({ systemPreview = true } = {}) {
     if (this.capture) return;
     // The system camera can cover the page while the wearer is framing a shot.
     // Keep this request alive across that temporary hide.
-    const request = {};
+    const request = new AbortController();
     this.capture = request;
     this.setData({ scanBusy: true, error: '' });
     try {
-      const photo = await captureFace(wx, () => this.capture === request);
+      const useCloud = this.data.voiceMode;
+      const photo = await captureFace(wx, () => this.capture === request, {
+        systemPreview,
+        imageSize: useCloud ? 512 : 256,
+      });
       if (this.capture !== request) return;
+      let scanSource = '';
+      if (useCloud) {
+        try {
+          const stickers = await recognizeCloudPhoto(photo.canvas, request.signal);
+          if (this.capture !== request) return;
+          if (stickers.some(Boolean)) {
+            photo.stickers = stickers;
+            photo.areas = [];
+            scanSource = 'LLM 识色';
+          } else {
+            scanSource = 'LLM 未判定，已用本地取色';
+          }
+        } catch {
+          if (this.capture !== request) return;
+          scanSource = '云端识色未完成，已用本地取色';
+        }
+      }
       this.facePhoto = photo;
       const ready = Boolean(photo.stickers);
       const scanColors = ready
@@ -272,6 +314,7 @@ export default {
         scanPhotoState: ready ? 'ready' : 'unclear',
         scanBusy: false,
         scanColors,
+        scanSource,
         focus: ready ? 2 : 1,
         error: ready ? '' : recognitionError,
       });
@@ -281,6 +324,71 @@ export default {
     } finally {
       if (this.capture === request) this.capture = null;
     }
+  },
+
+  async startCubeVoice() {
+    if (this.voice) return;
+    this.setData({ voiceStatus: '语音连接中…' });
+    let voice;
+    try {
+      voice = createCubeVoice(createCubeTools(this));
+      this.voice = voice;
+      this.voiceChanged = () => {
+        if (this.voice !== voice || voice.getState().lifecycle !== 'running') return;
+        const state = voice.getToolState();
+        const voiceStatus = state === 'connected' ? '对准这一面，说「拍照」' : '语音工具连接中…';
+        this.setData({ voiceStatus });
+      };
+      voice.addEventListener('toolstatechange', this.voiceChanged);
+      await voice.start();
+      this.voiceChanged?.();
+    } catch {
+      if (this.voice === voice || (!voice && this.data.voiceMode)) {
+        void this.stopCubeVoice();
+        this.setData({ voiceStatus: '语音连接失败，仍可点「打开相机」。' });
+      }
+    }
+  },
+
+  async stopCubeVoice() {
+    const voice = this.voice;
+    if (!voice) return;
+    this.voice = null;
+    voice.removeEventListener('toolstatechange', this.voiceChanged);
+    this.voiceChanged = null;
+    await voice.stop().catch(() => {});
+  },
+
+  cubeState() {
+    const { screen, faceNumber, faceTitle, cells, stepNumber, stepTotal, symbol, turnFace, turnDirection, error, result } = this.data;
+    if (screen === 'steps') return { status: 'steps', stepNumber, stepTotal, symbol, turnFace, turnDirection };
+    if (screen === 'done') return { status: 'done', result };
+    if (screen === 'entry') return { status: 'review', faceNumber, faceTitle, colors: cells, error };
+    if (screen !== 'scan') return { status: screen };
+    if (this.capture) return { status: 'capturing', faceNumber, faceTitle };
+    const colors = this.facePhoto?.stickers?.map((sticker) => COLORS[sticker] || '待填');
+    if (colors) return { status: 'review', faceNumber, faceTitle, colors };
+    return { status: 'waiting', faceNumber, faceTitle, error };
+  },
+
+  takeVoicePhoto() {
+    if (!this.data.voiceMode || !this.pageVisible || this.capture) return this.cubeState();
+    if (this.data.screen === 'entry') this.openScan(this.data.faceNumber);
+    if (this.data.screen === 'scan') void this.takeFacePhoto({ systemPreview: false });
+    return this.cubeState();
+  },
+
+  confirmVoiceFace() {
+    if (!this.data.voiceMode || this.capture) return this.cubeState();
+    if (this.data.screen === 'scan') this.reviewFacePhoto();
+    if (this.data.screen === 'entry') this.nextFace();
+    return this.cubeState();
+  },
+
+  voiceStep(direction) {
+    if (this.data.voiceMode && this.data.screen === 'steps' &&
+        (direction === 1 || this.data.stepNumber > 1)) this.advanceStep(direction);
+    return this.cubeState();
   },
 
   tapCell(event) {
@@ -382,7 +490,7 @@ export default {
       <text class="caption">二阶魔方</text>
     </view>
 
-    <view ink:if="{{screen === 'home'}}" class="body">
+    <view ink:if="{{screen === 'home'}}" class="body {{voiceAvailable ? 'voice-options' : ''}}">
       <text class="title">选择开始方式</text>
       <view class="option {{focus === 0 ? 'selected' : ''}}" bindtap="tapManual">
         <text class="label">录入我的魔方</text>
@@ -395,6 +503,10 @@ export default {
       <view class="option {{focus === 2 ? 'selected' : ''}}" bindtap="tapScan">
         <text class="label">拍照识别</text>
         <text class="caption">用眼镜逐面拍摄并复核颜色</text>
+      </view>
+      <view ink:if="{{voiceAvailable}}" class="option {{focus === 3 ? 'selected' : ''}}" bindtap="tapVoice">
+        <text class="label">语音拍照</text>
+        <text class="caption">说「拍照」，由 LLM 识别四格颜色</text>
       </view>
     </view>
 
@@ -416,12 +528,14 @@ export default {
         <text class="counter">{{faceNumber}} / 6 面</text>
       </view>
       <text class="copy">{{faceGuide}}</text>
+      <text ink:if="{{voiceMode && scanPhotoState === 'none'}}" class="caption">{{voiceStatus}}</text>
       <canvas ink:if="{{scanPhotoState !== 'none'}}" id="cube-face-photo" class="scan-photo"
         width="{{photoWidth}}" height="{{photoHeight}}"
         style="width: {{photoWidth}}px; height: {{photoHeight}}px;"></canvas>
       <text ink:if="{{error}}" class="error">! {{error}}</text>
+      <text ink:if="{{scanSource}}" class="caption">{{scanSource}}</text>
       <text ink:if="{{scanColors}}" class="caption">{{scanColors}}</text>
-      <text ink:elif="{{scanPhotoState !== 'none'}}" class="caption">照片上的四个框应各落在一格内。</text>
+      <text ink:elif="{{scanPhotoState !== 'none' && !scanSource}}" class="caption">照片上的四个框应各落在一格内。</text>
       <text ink:elif="{{!error}}" class="caption">在相机预览里让这一面正对镜头，四格放在画面中央。</text>
       <view class="actions">
         <view class="control {{focus === 0 ? 'selected' : ''}}" bindtap="enterFaceManually"><text>本面手填</text></view>
@@ -556,6 +670,9 @@ export default {
   height: 58px;
   gap: 4px;
   padding: 0 12px;
+}
+.voice-options .option {
+  height: 53px;
 }
 .control, .sticker {
   height: 36px;

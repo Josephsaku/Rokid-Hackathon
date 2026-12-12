@@ -2,7 +2,7 @@
   "name": "Cube Planner",
   "description": "拍照或手动录入二阶魔方贴纸，离线求解并逐步还原。",
   "pages": ["pages/planner/index"],
-  "permissions": ["CAMERA"],
+  "permissions": ["CAMERA", "RECORD_AUDIO", "INTERNET"],
   "lifetime": "scene",
   "window": {
     "navigationBarTitleText": "Cube Planner",

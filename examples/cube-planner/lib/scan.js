@@ -147,13 +147,13 @@ export function recognizeFace({ data, width, height }) {
   };
 }
 
-export async function captureFace(wx, isCurrent) {
+export async function captureFace(wx, isCurrent, { systemPreview = true, imageSize = 256 } = {}) {
   const camera = wx.media?.createCameraContext?.();
   if (!camera?.takePhoto) throw new Error('当前设备无法使用乐奇相机，可手填本面。');
 
   let photo;
   try {
-    photo = await camera.takePhoto({ quality: 'normal', enableSystemPreview: true });
+    photo = await camera.takePhoto({ quality: 'normal', enableSystemPreview: systemPreview });
   } catch (error) {
     if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') {
       throw new Error('请允许相机权限，或手填本面。');
@@ -169,9 +169,9 @@ export async function captureFace(wx, isCurrent) {
   let pixels;
   try {
     const blob = new Blob([photo.data], { type: photo.mimeType || 'image/webp' });
-    bitmap = await createImageBitmap(blob, { resizeWidth: 256 });
+    bitmap = await createImageBitmap(blob, { resizeWidth: imageSize });
     if (!isCurrent()) return;
-    const scale = Math.min(1, 256 / Math.max(bitmap.width, bitmap.height));
+    const scale = Math.min(1, imageSize / Math.max(bitmap.width, bitmap.height));
     const width = Math.round(bitmap.width * scale);
     const height = Math.round(bitmap.height * scale);
     canvas = new Canvas(width, height);

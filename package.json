@@ -1,0 +1,20 @@
+{
+  "name": "rokid-cube-planner",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env examples/server/main.js",
+    "pack": "node scripts/pack.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "agora-agents": "2.12.0",
+    "agora-token": "2.0.7"
+  },
+  "devDependencies": {
+    "@yodaos-pkg/aix-cli": "0.13.0"
+  }
+}
