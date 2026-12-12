@@ -9,6 +9,7 @@ import { acquire } from "./agora-aiui/errors.js";
 export const cloudEnabled = Boolean(
   configuration.backendURL && configuration.authorization,
 );
+export const useToolCallbacks = configuration.toolCallbacks === true;
 
 export function createCubeVoice(tools) {
   return createAgoraVoiceSession({
@@ -17,7 +18,7 @@ export function createCubeVoice(tools) {
       authorization: configuration.authorization,
       allowPrivateHttp: configuration.allowPrivateHttp,
     }),
-    tools,
+    tools: useToolCallbacks ? tools : [],
   });
 }
 

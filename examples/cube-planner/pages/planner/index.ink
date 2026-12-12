@@ -7,8 +7,9 @@
 <script setup>
 import { COLORS, DEMO_SCRAMBLE, FACES, applyMoves, solveStickers, solvedStickers } from '../../lib/cube.js';
 import { captureFace, drawFacePhoto } from '../../lib/scan.js';
-import { cloudEnabled, createCubeVoice, recognizeCloudPhoto } from '../../lib/cloud.js';
+import { cloudEnabled, createCubeVoice, recognizeCloudPhoto, useToolCallbacks } from '../../lib/cloud.js';
 import { createCubeTools } from '../../lib/cube-tools.js';
+import { watchVoiceCommands } from '../../lib/voice-commands.js';
 import wx from 'wx';
 
 const faceNames = { U: '上面', R: '右面', F: '前面', D: '底面', L: '左面', B: '后面' };
@@ -341,7 +342,19 @@ export default {
       };
       voice.addEventListener('toolstatechange', this.voiceChanged);
       await voice.start();
-      this.voiceChanged?.();
+      if (this.voice !== voice) return;
+      if (useToolCallbacks) this.voiceChanged();
+      else {
+        this.stopVoiceCommands = watchVoiceCommands(voice, (command) => {
+          if (!this.pageVisible || this.voice !== voice) return;
+          if (command === 'photo') this.takeVoicePhoto();
+          if (command === 'confirm') this.confirmVoiceFace();
+          if (command === 'next') this.voiceStep(1);
+          if (command === 'previous') this.voiceStep(-1);
+        }, (ready) => {
+          if (this.voice === voice) this.setData({ voiceStatus: ready ? '对准这一面，说「拍照」' : '正在重连语音口令…' });
+        });
+      }
     } catch {
       if (this.voice === voice || (!voice && this.data.voiceMode)) {
         void this.stopCubeVoice();
@@ -354,6 +367,8 @@ export default {
     const voice = this.voice;
     if (!voice) return;
     this.voice = null;
+    this.stopVoiceCommands?.();
+    this.stopVoiceCommands = null;
     voice.removeEventListener('toolstatechange', this.voiceChanged);
     this.voiceChanged = null;
     await voice.stop().catch(() => {});

@@ -7,6 +7,7 @@ import {
   solvedStickers,
 } from "../examples/cube-planner/lib/cube.js";
 import { createCubeTools } from "../examples/cube-planner/lib/cube-tools.js";
+import { watchVoiceCommands } from "../examples/cube-planner/lib/voice-commands.js";
 import { createCubeRecognizer } from "../examples/server/cube-vision.js";
 import { createToolRelay } from "../examples/server/tools.js";
 import { localTools } from "../src/local-tools.js";
@@ -58,6 +59,11 @@ test("a voice photo starts capture immediately and six confirmed faces reach the
     .replace(
       "../../lib/cube-tools.js",
       new URL("../examples/cube-planner/lib/cube-tools.js", import.meta.url)
+        .href,
+    )
+    .replace(
+      "../../lib/voice-commands.js",
+      new URL("../examples/cube-planner/lib/voice-commands.js", import.meta.url)
         .href,
     )
     .replace(
@@ -130,4 +136,40 @@ test("Shengwang sees standard tool descriptors without photo bytes", () => {
   assert.deepEqual(photo.server.body.arguments, {});
   assert.equal(photo.execution.mode, "sync");
   assert.equal(photo.server.timeout_ms, 10_000);
+});
+
+test("voice commands without a public callback ignore assistant and duplicate messages", async () => {
+  const seen = [];
+  const user = { id: "u1", role: "user", text: "请拍照。" };
+  const reply = { id: "a1", role: "assistant", text: "拍照" };
+  const snapshots = [
+    [reply, user],
+    [reply, user],
+    [reply, user, { id: "u2", role: "user", text: "不要拍照" }],
+    [reply, user, { id: "u3", role: "user", text: "确认这一面" }],
+  ];
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      stop();
+      reject(new Error("Did not receive the voice commands."));
+    }, 500);
+    const stop = watchVoiceCommands(
+      {
+        async getTranscripts() {
+          return snapshots.shift() ?? [];
+        },
+      },
+      (command) => {
+        seen.push(command);
+        if (command === "confirm") {
+          stop();
+          clearTimeout(timeout);
+          resolve();
+        }
+      },
+      () => {},
+      1,
+    );
+  });
+  assert.deepEqual(seen, ["photo", "confirm"]);
 });

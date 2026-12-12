@@ -3,7 +3,11 @@ import agoraToken from "agora-token";
 import { isAgoraUid } from "../../src/agora.js";
 import { historySnapshot } from "../../src/transcripts.js";
 import { errorInfo, redactDiagnostics } from "./logging.js";
-import { cubeGreeting, cubeInstruction } from "./cube-agent.js";
+import {
+  cubeGreeting,
+  cubeInstruction,
+  cubeVoiceOnlyInstruction,
+} from "./cube-agent.js";
 import { guideModels } from "./guide-models.js";
 
 const { ConvoAITokenBuilder } = agoraToken;
@@ -180,7 +184,12 @@ export function createAgoraAgentFactory({
                   llm: {
                     ...models.llm,
                     system_messages: [
-                      { role: "system", content: cubeInstruction },
+                      {
+                        role: "system",
+                        content: tools.length
+                          ? cubeInstruction
+                          : cubeVoiceOnlyInstruction,
+                      },
                     ],
                     max_history: 15,
                     greeting_message: cubeGreeting,

@@ -15,10 +15,11 @@ npm run pack
 ## 声网语音与 LLM 识色
 
 1. 将 `.env.example` 复制为 `.env`。填写已开通对话式 AI 引擎的声网项目、WHIP 入口、MiniMax 模型和语音凭据。设置至少 24 个非空白字符的 `BACKEND_API_TOKEN`。
-2. 将 `VOICE_TOOLS_PUBLIC_URL` 设为声网可以访问的 HTTPS 服务地址。此地址接收 `POST /voice/sessions/:id/tools/invoke`，使用后端为每次会话生成的独立凭据。
-3. 设置后端监听地址后运行 `npm start`。若眼镜在同一局域网并由本机提供服务，可设置 `HOST=0.0.0.0`。按部署环境限制可访问的接口。
-4. 将 `examples/cube-planner/configuration.js` 复制为同目录的 `configuration.local.js`。设置眼镜可访问的 `backendURL` 和 `authorization: 'Bearer <BACKEND_API_TOKEN>'`。仅在使用局域网 HTTP 调试时设置 `allowPrivateHttp: true`。
-5. 再运行 `npm run pack`，将这份私有 AIX 导入 Studio。选择「语音拍照」，对准当前提示的面后说「拍照」，看到结果后说「确认这一面」。确认六面后应用校验魔方状态并求解。还原时可说「下一步」或「上一步」。
+2. 设置后端监听地址后运行 `npm start`。若眼镜在同一局域网并由本机提供服务，可设置 `HOST=0.0.0.0`。按部署环境限制可访问的接口。
+3. 将 `examples/cube-planner/configuration.js` 复制为同目录的 `configuration.local.js`。设置眼镜可访问的 `backendURL` 和 `authorization: 'Bearer <BACKEND_API_TOKEN>'`。仅在使用局域网 HTTP 调试时设置 `allowPrivateHttp: true`。
+4. 再运行 `npm run pack`，将这份私有 AIX 导入 Studio。选择「语音拍照」，对准当前提示的面后说「拍照」，看到结果后说「确认这一面」。确认六面后应用校验魔方状态并求解。还原时可说「下一步」或「上一步」。
+
+默认从当前声网会话的语音转写读取明确口令，眼镜与后端同网即可测试。要让对话模型直接调用工具，将服务器的 `VOICE_TOOLS_PUBLIC_URL` 设为声网可访问的 HTTPS 地址，并在眼镜配置中设 `toolCallbacks: true` 后重新打包。回调地址接收 `POST /voice/sessions/:id/tools/invoke`，使用后端为每次会话生成的独立凭据。
 
 声网对话智能体随语音会话创建，在会话关闭时释放。拍照工具只确认已开始采集。JPEG 通过经过鉴权的 `/cube/scan` 单独送给视觉模型，LLM 只返回四格颜色。若视觉模型请求失败，页面会标明已切回本地取色。待填格可手动修正。
 

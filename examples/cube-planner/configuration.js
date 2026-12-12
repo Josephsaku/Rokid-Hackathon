@@ -3,4 +3,5 @@ export default {
   backendURL: '',
   authorization: '',
   allowPrivateHttp: false,
+  toolCallbacks: false,
 };
