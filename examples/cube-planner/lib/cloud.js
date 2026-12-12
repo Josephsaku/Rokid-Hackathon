@@ -18,6 +18,8 @@ export function createCubeVoice(tools) {
       authorization: configuration.authorization,
       allowPrivateHttp: configuration.allowPrivateHttp,
     }),
+    parallelStart: true,
+    timeout: 25000,
     tools: useToolCallbacks ? tools : [],
   });
 }

@@ -164,6 +164,8 @@ export function createVoiceHandler({
       const photoRoute = /^\/voice\/sessions\/([\da-f-]{36})\/photo$/.exec(
         path,
       );
+      const diagnosticRoute =
+        /^\/voice\/sessions\/([\da-f-]{36})\/diagnostic$/.exec(path);
       const hasBody =
         request.headers["transfer-encoding"] ||
         Number(request.headers["content-length"] ?? 0) > 0;
@@ -172,7 +174,8 @@ export function createVoiceHandler({
         path !== "/voice/sessions" &&
         path !== "/cube/scan" &&
         toolRoute?.[2] !== "result" &&
-        !photoRoute
+        !photoRoute &&
+        !diagnosticRoute
       ) {
         response.setHeader("Connection", "close");
         throw new ServiceError(413, "BODY_NOT_ALLOWED");
@@ -180,6 +183,16 @@ export function createVoiceHandler({
       const owner = await authorize(request);
       if (typeof owner !== "string" || !owner)
         throw new ServiceError(401, "UNAUTHORIZED");
+      if (diagnosticRoute) {
+        return reply(
+          200,
+          service.reportStartup(
+            diagnosticRoute[1],
+            owner,
+            await readBody(request, 4096),
+          ),
+        );
+      }
       if (path === "/cube/scan") {
         if (!recognizeCube)
           throw new ServiceError(503, "CUBE_MODEL_UNAVAILABLE");

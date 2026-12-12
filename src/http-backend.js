@@ -251,6 +251,9 @@ export function createHttpVoiceBackend({
         throw new AgoraVoiceError('BACKEND', 'The backend did not acknowledge agent cleanup.');
       return result;
     },
+    reportStartup({ sessionId, diagnostic, signal }) {
+      return request(path(sessionId, 'diagnostic'), { signal, body: diagnostic, timeoutMs: 2000 });
+    },
     renewSession({ sessionId, signal }) {
       return request(path(sessionId, 'renew'), { signal });
     },

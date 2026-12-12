@@ -3,6 +3,7 @@ import agoraToken from 'agora-token';
 import { agoraEndpoint, isAgoraUid } from '../../src/agora.js';
 import { createWhipToken } from './token.js';
 import { toolDefinitions } from '../../src/tool-schema.js';
+import { validStartupReport } from '../../src/startup-diagnostics.js';
 import { createToolRelay, publicToolsURL } from './tools.js';
 import { createLiveCaptions } from './live-captions.js';
 import { ServiceError } from './errors.js';
@@ -263,6 +264,29 @@ export function createSessionService({
         throw new ServiceError(502, 'AGENT_STOP_UNCONFIRMED');
       }
       return { stopped: true };
+    },
+
+    reportStartup(id, owner, diagnostic) {
+      // Accept the last trace even when it races with a failed startup's cleanup.
+      const record = lookup(id, owner, false);
+      if (!validStartupReport(diagnostic)) throw new ServiceError(400, 'INVALID_VOICE_DIAGNOSTIC');
+      if (!record.startupReported) {
+        record.startupReported = true;
+        const { status, elapsedMs, errorCode, stages } = diagnostic;
+        log('session.client_startup', {
+          sessionId: id,
+          status,
+          elapsedMs,
+          errorCode,
+          stages: stages.map(({ stage, status, elapsedMs, httpStatus }) => ({
+            stage,
+            status,
+            elapsedMs,
+            httpStatus,
+          })),
+        });
+      }
+      return { recorded: true };
     },
 
     authorizeToolCall(id, authorization) {

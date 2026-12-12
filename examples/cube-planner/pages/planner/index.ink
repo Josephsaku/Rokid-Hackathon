@@ -23,6 +23,16 @@ const faceGuides = {
 };
 const colors = FACES.map((face) => ({ face, label: COLORS[face] }));
 const modes = cloudEnabled ? ['manual', 'demo', 'scan', 'voice'] : ['manual', 'demo', 'scan'];
+const voiceStageNames = {
+  AUDIO: '音频输出',
+  BACKEND: '电脑后端',
+  MICROPHONE: '麦克风',
+  CONFIGURATION: '媒体配置',
+  WHIP_SIGNALING: '声网 WHIP 信令',
+  WHIP_ICE: '声网媒体通道',
+  TRANSCRIPTS: '语音转写',
+  AGENT: '声网智能体',
+};
 const stickerPositions = ['左上', '右上', '左下', '右下'];
 
 function cycle(selected, direction, count) {
@@ -355,10 +365,12 @@ export default {
           if (this.voice === voice) this.setData({ voiceStatus: ready ? '对准这一面，说「拍照」' : '正在重连语音口令…' });
         });
       }
-    } catch {
+    } catch (error) {
       if (this.voice === voice || (!voice && this.data.voiceMode)) {
         void this.stopCubeVoice();
-        this.setData({ voiceStatus: '语音连接失败，仍可点「打开相机」。' });
+        const stage = voiceStageNames[error?.stage];
+        const outcome = error?.code === 'TIMEOUT' ? '连接超时' : '连接失败';
+        this.setData({ voiceStatus: (stage || '语音') + outcome + '，仍可点「打开相机」。' });
       }
     }
   },

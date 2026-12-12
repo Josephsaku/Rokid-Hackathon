@@ -1,6 +1,7 @@
 import { agoraEndpoint, whipOptions } from './agora.js';
 import { transcriptSnapshot } from './transcripts.js';
 import { connectLocalTools, localTools } from './local-tools.js';
+import { startupLabel } from './startup-diagnostics.js';
 import {
   AgoraVoiceError,
   acquire,
@@ -101,13 +102,17 @@ export class AgoraVoiceSession extends EventTarget {
       speakerMuted: this._speakerMuted,
       volume: this._volume,
       error: this._error
-        ? Object.freeze({ code: this._error.code, message: this._error.message })
+        ? Object.freeze({
+            code: this._error.code,
+            message: this._error.message,
+            ...(this._error.stage ? { stage: this._error.stage } : {}),
+          })
         : null,
       cleanup: this._cleanupReport,
     });
   }
 
-  /** Start capture, connect media, then start the managed cloud agent. */
+  /** Start the audio, media, and managed cloud session. */
   start({ signal } = {}) {
     if (this._startPromise) return this._startPromise;
     if (this._lifecycle !== 'idle') return Promise.reject(cancelled());
@@ -128,7 +133,58 @@ export class AgoraVoiceSession extends EventTarget {
       timedOut = true;
       abort();
     }, this._timeout);
-    let step = 'UNSUPPORTED';
+    const startedAt = Date.now();
+    const stages = [];
+    const pendingStage = () =>
+      stages.find((item) => item.status === 'pending' && item.stage !== 'AGENT')?.stage ??
+      stages.find((item) => item.status === 'pending')?.stage;
+    let sessionId;
+    const run = async (stage, action) => {
+      checkSignal(signal);
+      const entry = { stage, status: 'pending', startedAt: Date.now() };
+      stages.push(entry);
+      try {
+        const result = await action();
+        checkSignal(signal);
+        entry.status = 'ready';
+        return result;
+      } catch (cause) {
+        if (signal.aborted) throw cancelled();
+        entry.status = 'failed';
+        const httpStatus = cause?.status ?? cause?.statusCode;
+        if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599) {
+          entry.httpStatus = httpStatus;
+        }
+        const error =
+          cause instanceof AgoraVoiceError
+            ? cause
+            : new AgoraVoiceError(stage.startsWith('WHIP_') ? 'MEDIA' : stage, startupLabel(stage));
+        error.stage = stage;
+        throw error;
+      } finally {
+        entry.elapsedMs = Math.max(0, Date.now() - entry.startedAt);
+      }
+    };
+    const report = (error) => {
+      const backend = this._options.backend;
+      if (!sessionId || !backend?.reportStartup || error?.code === 'ABORTED') return;
+      const diagnostic = {
+        status: error ? 'failed' : 'ready',
+        elapsedMs: Math.max(0, Date.now() - startedAt),
+        ...(error ? { errorCode: error.code } : {}),
+        stages: stages.map(({ stage, status, startedAt, elapsedMs, httpStatus }) => ({
+          stage,
+          status,
+          elapsedMs: elapsedMs ?? Math.max(0, Date.now() - startedAt),
+          ...(httpStatus === undefined ? {} : { httpStatus }),
+        })),
+      };
+      void bounded(
+        (reportSignal) => backend.reportStartup({ sessionId, diagnostic, signal: reportSignal }),
+        2000,
+      );
+    };
+
     try {
       checkSignal(signal);
       if (
@@ -142,158 +198,166 @@ export class AgoraVoiceSession extends EventTarget {
         );
       }
       this._lifecycle = 'starting';
-      step = 'AUDIO';
-      this._audio = new AudioContext();
-      this._listen(this._audio, 'statechange', () => {
-        this._refreshMicrophoneGate();
+      const backend = this._options.backend;
+      const parallel = this._options.parallelStart === true;
+      const audioReady = run('AUDIO', async () => {
+        this._audio = new AudioContext();
+        this._listen(this._audio, 'statechange', () => {
+          this._refreshMicrophoneGate();
+          this._notify();
+        });
+        const resumed = this._audio.resume();
         this._notify();
+        await acquire(resumed, signal);
       });
-      const resumed = this._audio.resume();
-      this._notify();
-      await acquire(resumed, signal);
-      checkSignal(signal);
-
-      step = 'BACKEND';
-      let connection;
-      if (this._options.backend) {
-        const backend = this._options.backend;
-        await acquire(
-          backend.createSession({
+      const reserve = () =>
+        run('BACKEND', async () => {
+          if (!backend) {
+            return acquire(
+              typeof this._options.connection === 'function'
+                ? this._options.connection({ signal })
+                : this._options.connection,
+              signal,
+            );
+          }
+          const reservation = await acquire(
+            backend.createSession({
+              signal,
+              ...(this._tools.definitions.length ? { tools: this._tools.definitions } : {}),
+            }),
             signal,
-            ...(this._tools.definitions.length ? { tools: this._tools.definitions } : {}),
-          }),
-          signal,
-          (reservation) => {
-            this._reservation = reservation;
-          },
-          (reservation) => this._releaseLateReservation(backend, reservation),
-        );
-        checkSignal(signal);
-        if (!this._reservation?.id || typeof this._reservation.id !== 'string') {
-          throw new TypeError('The backend returned an invalid reservation.');
-        }
-        connection = this._reservation.whip;
-        this._scheduleRenewal(this._reservation.lease);
-      } else {
-        connection = await acquire(
-          typeof this._options.connection === 'function'
-            ? this._options.connection({ signal })
-            : this._options.connection,
-          signal,
-        );
-      }
-      checkSignal(signal);
-      step = 'CONFIGURATION';
-      const endpoint = agoraEndpoint(connection);
-      const options = whipOptions(connection);
-      this._whip = new WHIPSession(endpoint, options);
-      // Do not retain credential-bearing connection or configuration objects after setup.
-      delete this._options.connection;
-      const pc = this._whip.peerConnection;
-      this._listen(pc, 'connectionstatechange', () => this._refreshTransport());
-      this._listen(pc, 'iceconnectionstatechange', () => this._refreshTransport());
-      this._listen(pc, 'track', (event) => this._receiveTrack(event));
-      this._media = 'connecting';
-      this._notify();
-      checkSignal(signal);
-
-      step = 'MICROPHONE';
-      await acquire(
-        navigator.mediaDevices.getUserMedia(CAPTURE),
-        signal,
-        (stream) => {
-          this._stream = stream;
-        },
-        stopTracks,
-      );
-      checkSignal(signal);
-      const track = this._stream.getAudioTracks()[0];
-      if (!track || track.readyState === 'ended') throw new Error('No live audio track.');
-      track.enabled = !this._micMuted && !this._micSuppressed;
-      const microphoneEnded = () => this._fail('MICROPHONE', 'The microphone stopped.');
-      if (typeof track.addEventListener === 'function')
-        this._listen(track, 'ended', microphoneEnded);
-      else {
-        // Ink track objects in the initial WHIP release expose readyState without EventTarget.
-        this._trackTimer = setInterval(() => {
-          if (track.readyState === 'ended') microphoneEnded();
-        }, 1000);
-      }
-      this._buildLocalAudio();
-      if (this._options.microphoneMode === 'half-duplex')
-        this._microphoneGateTimer = setInterval(() => this._refreshMicrophoneGate(), 100);
-      pc.addTransceiver(track, { direction: 'sendrecv', streams: [this._stream] });
-
-      step = 'MEDIA';
-      await acquire(this._whip.connect({ signal, timeout: this._timeout }), signal);
-      checkSignal(signal);
-      await acquire(this._whip.waitForConnection({ signal, timeout: this._timeout }), signal);
-      checkSignal(signal);
-      this._refreshTransport();
-      checkSignal(signal);
-      if (this._media !== 'connected') throw new Error('The media transport is unavailable.');
-
-      if (this._options.backend) {
-        // Subscribe before starting the cloud AI so its first words are not missed.
-        await this._connectTranscripts();
-        checkSignal(signal);
-        if (this._tools.definitions.length) {
-          if (this._reservation.tools !== true)
-            throw new AgoraVoiceError('TOOLS', 'The backend did not enable local tools.');
-          this._toolSource = connectLocalTools({
-            registry: this._tools,
-            backend: this._options.backend,
-            sessionId: this._reservation.id,
+            (value) => {
+              this._reservation = value;
+              sessionId = value?.id;
+            },
+            (value) => this._releaseLateReservation(backend, value),
+          );
+          checkSignal(signal);
+          if (typeof reservation?.id !== 'string' || !reservation.id) {
+            throw new TypeError('The backend returned an invalid reservation.');
+          }
+          this._scheduleRenewal(reservation.lease);
+          return reservation.whip;
+        });
+      const connectionReady = parallel ? reserve() : audioReady.then(reserve);
+      const capture = () =>
+        run('MICROPHONE', async () => {
+          const stream = await acquire(
+            navigator.mediaDevices.getUserMedia(CAPTURE),
             signal,
-            endConversation: () => this.stop(),
-            onState: (state) => this._setToolState(state),
+            (value) => {
+              this._stream = value;
+            },
+            stopTracks,
+          );
+          const track = stream.getAudioTracks()[0];
+          if (!track || track.readyState === 'ended') throw new Error('No live audio track.');
+          return track;
+        });
+      const microphoneReady = parallel ? capture() : connectionReady.then(capture);
+      const mediaReady = Promise.all([connectionReady, microphoneReady, audioReady]).then(
+        async ([connection, track]) => {
+          await run('CONFIGURATION', () => this._configureVoiceMedia(connection, track, signal));
+          await run('WHIP_SIGNALING', () =>
+            acquire(this._whip.connect({ signal, timeout: this._timeout }), signal),
+          );
+          await run('WHIP_ICE', async () => {
+            await acquire(this._whip.waitForConnection({ signal, timeout: this._timeout }), signal);
+            checkSignal(signal);
+            this._refreshTransport();
+            checkSignal(signal);
+            if (this._media !== 'connected') throw new Error('The media transport is unavailable.');
           });
-        }
-        step = 'AGENT';
-        this._agent = 'starting';
-        this._notify();
-        checkSignal(signal);
-        await acquire(
-          this._options.backend.startAgent({ sessionId: this._reservation.id, signal }),
-          signal,
-        );
-        checkSignal(signal);
-        this._agent = 'running';
-      }
+        },
+      );
+      const agentReady = backend
+        ? (parallel ? connectionReady : mediaReady).then(async () => {
+            if (this._options.transcripts)
+              await run('TRANSCRIPTS', () => this._connectTranscripts());
+            await run('AGENT', () => this._startManagedAgent(backend, signal));
+          })
+        : undefined;
+      await Promise.all([mediaReady, agentReady]);
+      checkSignal(signal);
       if (this._options.microphoneMode === 'half-duplex')
         this._microphoneHoldUntil = Math.max(this._microphoneHoldUntil, Date.now() + 1000);
       this._lifecycle = 'running';
       this._refreshMicrophoneGate();
       this._notify();
       checkSignal(signal);
+      report();
       return this.getState();
     } catch (cause) {
-      if (this._stopPromise) throw this._error ?? cancelled();
-      const error = timedOut
-        ? new AgoraVoiceError('TIMEOUT', 'Starting the voice session timed out.')
-        : signal.aborted
-          ? cancelled()
-          : cause instanceof AgoraVoiceError
-            ? cause
-            : new AgoraVoiceError(
-                step,
-                {
-                  UNSUPPORTED: 'The required voice APIs are unavailable.',
-                  AUDIO: 'Audio playback could not start. Try again from a user action.',
-                  BACKEND: 'The voice backend could not reserve a session.',
-                  CONFIGURATION: 'The Agora connection configuration is invalid.',
-                  MICROPHONE: 'The microphone could not be opened. Check microphone permission.',
-                  MEDIA: 'The Agora media connection could not be established.',
-                  AGENT: 'The cloud voice agent could not start.',
-                }[step],
-              );
-      this._error = error;
-      await this._stop(error.code !== 'ABORTED');
+      const error =
+        this._error ??
+        (timedOut
+          ? new AgoraVoiceError('TIMEOUT', 'Starting the voice session timed out.')
+          : signal.aborted
+            ? cancelled()
+            : cause instanceof AgoraVoiceError
+              ? cause
+              : new AgoraVoiceError('CONFIGURATION', 'The voice session could not start.'));
+      error.stage ??= pendingStage();
+      report(error);
+      if (!this._stopPromise) {
+        this._error = error;
+        await this._stop(error.code !== 'ABORTED');
+      }
       throw error;
     } finally {
       clearTimeout(timer);
       externalSignal?.removeEventListener('abort', abort);
     }
+  }
+
+  _configureVoiceMedia(connection, track, signal) {
+    const endpoint = agoraEndpoint(connection);
+    const options = whipOptions(connection);
+    this._whip = new WHIPSession(endpoint, options);
+    // Do not retain credential-bearing connection objects after setup.
+    delete this._options.connection;
+    const pc = this._whip.peerConnection;
+    this._listen(pc, 'connectionstatechange', () => this._refreshTransport());
+    this._listen(pc, 'iceconnectionstatechange', () => this._refreshTransport());
+    this._listen(pc, 'track', (event) => this._receiveTrack(event));
+    this._media = 'connecting';
+    this._notify();
+    checkSignal(signal);
+    track.enabled = !this._micMuted && !this._micSuppressed;
+    const microphoneEnded = () => this._fail('MICROPHONE', 'The microphone stopped.');
+    if (typeof track.addEventListener === 'function') this._listen(track, 'ended', microphoneEnded);
+    else {
+      // Ink's older WHIP tracks expose readyState without EventTarget.
+      this._trackTimer = setInterval(() => {
+        if (track.readyState === 'ended') microphoneEnded();
+      }, 1000);
+    }
+    this._buildLocalAudio();
+    if (this._options.microphoneMode === 'half-duplex')
+      this._microphoneGateTimer = setInterval(() => this._refreshMicrophoneGate(), 100);
+    pc.addTransceiver(track, { direction: 'sendrecv', streams: [this._stream] });
+  }
+
+  async _startManagedAgent(backend, signal) {
+    if (this._tools.definitions.length) {
+      if (this._reservation.tools !== true)
+        throw new AgoraVoiceError('TOOLS', 'The backend did not enable local tools.');
+      this._toolSource = connectLocalTools({
+        registry: this._tools,
+        backend,
+        sessionId: this._reservation.id,
+        signal,
+        endConversation: () => this.stop(),
+        onState: (state) => this._setToolState(state),
+      });
+    }
+    this._agent = 'starting';
+    this._notify();
+    checkSignal(signal);
+    await acquire(backend.startAgent({ sessionId: this._reservation.id, signal }), signal);
+    checkSignal(signal);
+    this._agent = 'running';
+    this._notify();
   }
 
   _listen(target, name, callback) {

@@ -27,4 +27,16 @@ npm run pack
 
 把 `.env`、`configuration.local.js` 和包含鉴权信息的 AIX 留在本地。声网、MiniMax 等供应商密钥只写入服务器环境。
 
+### 语音和识色接口
+
+| 接口 | 调用时机 |
+| --- | --- |
+| `POST /voice/sessions` | 与麦克风授权、音频输出同时开始。返回会话 ID、WHIP 地址和临时凭据。 |
+| `POST /voice/sessions/:id/start` | 会话创建后启动声网智能体，可与眼镜建立 WHIP 媒体连接同时进行。 |
+| 声网 WHIP `POST /pub/:channel` | 等会话凭据和麦克风可用后发起信令，再建立 ICE 媒体通道。媒体和智能体都就绪后才接受语音口令。 |
+| `POST /voice/sessions/:id/transcripts` | 语音就绪后读取已转写的口令。启用公网工具回调时改走 `tools/next`、`tools/result` 和 `tools/invoke`。 |
+| `POST /voice/sessions/:id/renew`、`/token`、`/rtm-token` | 活动会话按需续租或刷新临时凭据。 |
+| `POST /cube/scan` | 拍下一面才上传照片，可以与语音接口并行。同一面只处理一次拍照，复核后再进入下一面。 |
+| `POST /voice/sessions/:id/diagnostic`、`/stop` | 前者记录启动阶段及耗时，后者释放会话，两者可并发。失败阶段包括麦克风、WHIP 信令、ICE 和声网智能体。 |
+
 [声网创建对话式智能体](https://docs.shengwang.cn/api-reference/api-ref/conversational-ai/join) · [声网自定义工具](https://docs.shengwang.cn/ai/build/shape-the-conversation/rest-tool)
